@@ -4,40 +4,47 @@ const bodyParser = require('body-parser');
 const fs = require('fs');
 
 const app = express();
-const PORT = 3000; // Sunucu portu
-const DB_FILE = './guru_db.json'; // Veritabanı dosyası
+const PORT = process.env.PORT || 3000;
+const DB_FILE = './.data/guru_db.json'; // Glitch/Render için geçici saklama yolu
 
 app.use(cors());
-app.use(bodyParser.json({ limit: '50mb' })); // Büyük veriler için limit
+app.use(bodyParser.json({ limit: '50mb' }));
 
-// Veritabanını Oku/Oluştur
-let database = { shares: [], stats: { total_users: 0, top_movies: {} } };
+// Başlangıç Veritabanı
+let database = { 
+    shares: [], 
+    activities: [], // Arkadaş aktiviteleri burada tutulacak
+    stats: { total_users: 0, top_movies: {} } 
+};
+
+// Veritabanını Yükle (Varsa)
 if (fs.existsSync(DB_FILE)) {
-    try {
-        database = JSON.parse(fs.readFileSync(DB_FILE));
-    } catch(e) { console.log("DB okuma hatası, yeni başlıyor."); }
+    try { database = JSON.parse(fs.readFileSync(DB_FILE)); } catch(e) { console.log("DB sıfırdan başlıyor."); }
 }
 
-// Veritabanını Kaydet
 function saveDB() {
-    fs.writeFileSync(DB_FILE, JSON.stringify(database, null, 2));
+    // Render ücretsiz planda burası restart atınca silinir, ama çalışırken tutar.
+    try {
+        if (!fs.existsSync('./.data')) fs.mkdirSync('./.data');
+        fs.writeFileSync(DB_FILE, JSON.stringify(database, null, 2));
+    } catch(e) { console.log("Kayıt hatası (Normal):", e.message); }
 }
 
-// --- API YOLLARI ---
+// --- API ---
 
-// 1. Veri Yükleme (Kullanıcılar buraya veri atar)
+// 1. Veri Paylaş & Aktivite Oluştur
 app.post('/api/share', (req, res) => {
-    const { lists, nickname } = req.body;
-    
-    // 4 Haneli Rastgele Kod Üret
+    const { lists, nickname, actionType } = req.body; 
+    // actionType: 'csv_upload', 'rating', 'sync' vb.
+
     let shortCode;
-    do {
-        shortCode = Math.floor(1000 + Math.random() * 9000).toString();
-    } while(database.shares.find(s => s.id === shortCode));
+    // Benzersiz kod üret
+    do { shortCode = Math.floor(1000 + Math.random() * 9000).toString(); } 
+    while(database.shares.find(s => s.id === shortCode));
     
     const newShare = {
         id: shortCode,
-        nickname: nickname || 'Anonim',
+        nickname: nickname || 'Anonim Guru',
         data: lists,
         date: new Date().toISOString()
     };
@@ -45,7 +52,7 @@ app.post('/api/share', (req, res) => {
     database.shares.push(newShare);
     database.stats.total_users++;
 
-    // İstatistik Topla (En popüler filmler)
+    // İstatistikleri Güncelle
     if(lists.hafiza) {
         lists.hafiza.forEach(slug => {
             if(!database.stats.top_movies[slug]) database.stats.top_movies[slug] = 0;
@@ -53,16 +60,26 @@ app.post('/api/share', (req, res) => {
         });
     }
 
+    // Aktivite Ekle (Feed)
+    const activity = {
+        user: nickname,
+        type: actionType || 'sync', // 'csv', 'rate', 'sync'
+        count: lists.hafiza ? lists.hafiza.length : 0,
+        time: new Date().toISOString(),
+        code: shortCode
+    };
+    // Son 50 aktiviteyi tut
+    database.activities.unshift(activity);
+    if(database.activities.length > 50) database.activities.pop();
+
     saveDB();
-    console.log(`Yeni Veri: ${nickname} (${shortCode})`);
     res.json({ success: true, code: shortCode });
 });
 
-// 2. Veri Çekme (Kullanıcılar kodu girince buradan alır)
+// 2. Veri Çek
 app.get('/api/get/:code', (req, res) => {
     const code = req.params.code;
     const found = database.shares.find(s => s.id === code);
-    
     if (found) {
         res.json({ success: true, data: found.data, nickname: found.nickname });
     } else {
@@ -70,21 +87,23 @@ app.get('/api/get/:code', (req, res) => {
     }
 });
 
-// 3. Admin Paneli Verisi (Sadece sen göreceksin)
+// 3. Aktivite Akışı (Feed)
+app.get('/api/activity', (req, res) => {
+    res.json(database.activities);
+});
+
+// 4. Admin Verileri
 app.get('/api/admin/stats', (req, res) => {
-    // En popüler 20 filmi sırala
     const sortedMovies = Object.entries(database.stats.top_movies)
         .sort((a, b) => b[1] - a[1])
         .slice(0, 20);
 
     res.json({
+        server_status: "active",
         total_shares: database.shares.length,
-        last_uploads: database.shares.slice(-10).reverse(),
+        last_activities: database.activities.slice(0, 10),
         top_movies: sortedMovies
     });
 });
 
-// Sunucuyu Başlat
-app.listen(PORT, () => {
-    console.log(`Film Guru Server Çalışıyor: http://localhost:${PORT}`);
-});
+app.listen(PORT, () => { console.log(`Server Aktif: ${PORT}`); });
